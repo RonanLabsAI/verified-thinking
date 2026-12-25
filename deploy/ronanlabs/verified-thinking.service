@@ -10,12 +10,12 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/stephen/projects/RonanLabs/verified-thinking
-Environment=PYTHONPATH=/home/stephen/projects/RonanLabs/verified-thinking/src
+WorkingDirectory=%h/projects/RonanLabs/verified-thinking
+Environment=PYTHONPATH=%h/projects/RonanLabs/verified-thinking/src
 ExecStart=/usr/bin/python3 -B -m verified_thinking serve \
   --upstream http://127.0.0.1:4000/v1 \
-  --api-key-file /home/stephen/.config/litellm/key \
-  --config /home/stephen/projects/RonanLabs/verified-thinking/deploy/ronanlabs/profiles.json \
+  --api-key-file %h/.config/litellm/key \
+  --config %h/projects/RonanLabs/verified-thinking/deploy/ronanlabs/profiles.json \
   --host 127.0.0.1 \
   --port 4040
 Restart=always
