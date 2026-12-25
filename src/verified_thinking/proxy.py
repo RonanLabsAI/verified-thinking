@@ -24,7 +24,9 @@ class DrawResult:
     elapsed_seconds: float
     seed: int | None
     finish_reason: str | None
+    prompt_tokens: int
     completion_tokens: int
+    cached_tokens: int | None
 
 
 class UpstreamError(RuntimeError):
@@ -126,15 +128,39 @@ def _get_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, An
         raise UpstreamError(exc.code, err_body, ctype) from exc
 
 
-def _extract_choice_info(payload: dict[str, Any]) -> tuple[str | None, str | None, int]:
+def _extract_cached_tokens(usage: dict[str, Any]) -> int | None:
+    """Extract cached prompt token count if reported by the upstream server."""
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        val = details.get("cached_tokens")
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+    for key in ("cached_tokens", "prompt_cache_hit_tokens"):
+        val = usage.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+    return None
+
+
+def _cache_hit_rate(cached_tokens: int | None, prompt_tokens: int) -> float | None:
+    if cached_tokens is None or prompt_tokens <= 0:
+        return None
+    return round(cached_tokens / prompt_tokens, 4)
+
+
+def _extract_choice_info(
+    payload: dict[str, Any],
+) -> tuple[str | None, str | None, int, int, int | None]:
     choices = payload.get("choices") or []
     first = choices[0] if choices else {}
     msg = first.get("message") or {}
     content = msg.get("content")
     finish_reason = first.get("finish_reason")
     usage = payload.get("usage") or {}
+    prompt_tokens = int(usage.get("prompt_tokens") or 0)
     comp_tokens = int(usage.get("completion_tokens") or 0)
-    return content, finish_reason, comp_tokens
+    cached_tokens = _extract_cached_tokens(usage)
+    return content, finish_reason, prompt_tokens, comp_tokens, cached_tokens
 
 
 def _run_single_draw(
@@ -151,7 +177,7 @@ def _run_single_draw(
     t0 = time.monotonic()
     payload = _post_json(url, req_body, headers, timeout)
     elapsed = time.monotonic() - t0
-    content, finish_reason, comp_tokens = _extract_choice_info(payload)
+    content, finish_reason, prompt_tokens, comp_tokens, cached_tokens = _extract_choice_info(payload)
     extracted = extract_answer(content, finish_reason, comparator=comparator)
     return DrawResult(
         payload=payload,
@@ -159,7 +185,9 @@ def _run_single_draw(
         elapsed_seconds=elapsed,
         seed=seed,
         finish_reason=finish_reason,
+        prompt_tokens=prompt_tokens,
         completion_tokens=comp_tokens,
+        cached_tokens=cached_tokens,
     )
 
 
@@ -255,7 +283,11 @@ def run_verified_completion(
         chosen = d1
 
     wall_seconds = round(time.monotonic() - t_start, 3)
+    total_prompt_tokens = sum(d.prompt_tokens for d in draws)
     total_completion_tokens = sum(d.completion_tokens for d in draws)
+    cached_values = [d.cached_tokens for d in draws if d.cached_tokens is not None]
+    total_cached_tokens: int | None = sum(cached_values) if cached_values else None
+    cache_hit_rate = _cache_hit_rate(total_cached_tokens, total_prompt_tokens)
     first_prompt_tokens = int((chosen.payload.get("usage") or {}).get("prompt_tokens") or 0)
 
     response = json.loads(json.dumps(chosen.payload))
@@ -273,6 +305,9 @@ def run_verified_completion(
         "matched_answer": chosen.extracted.canonical if status.startswith("agreed") else None,
         "draws": len(draws),
         "wall_seconds": wall_seconds,
+        "total_prompt_tokens": total_prompt_tokens,
+        "total_cached_tokens": total_cached_tokens,
+        "cache_hit_rate": cache_hit_rate,
         "total_completion_tokens": total_completion_tokens,
         "draw_summaries": [
             {
@@ -280,6 +315,8 @@ def run_verified_completion(
                 "finish_reason": d.finish_reason,
                 "kind": d.extracted.kind,
                 "canonical": d.extracted.canonical,
+                "prompt_tokens": d.prompt_tokens,
+                "cached_tokens": d.cached_tokens,
                 "completion_tokens": d.completion_tokens,
                 "elapsed_seconds": round(d.elapsed_seconds, 3),
             }
@@ -511,6 +548,9 @@ class VerifiedThinkingHandler(BaseHTTPRequestHandler):
                 "X-Verified-Thinking-Mode": "verified",
                 "X-Verified-Thinking-Status": vstatus,
             }
+            total_cached = (response.get("verified_thinking") or {}).get("total_cached_tokens")
+            if total_cached is not None:
+                extra_headers["X-Verified-Thinking-Cached-Tokens"] = str(total_cached)
             if body.get("stream") and status == 200:
                 self._send_bytes(200, _synthesize_sse(response), "text/event-stream", extra_headers)
             else:
@@ -550,8 +590,21 @@ class VerifiedThinkingHandler(BaseHTTPRequestHandler):
                 try:
                     parsed = json.loads(raw_resp.decode("utf-8"))
                     if isinstance(parsed, dict):
-                        parsed["verified_thinking"] = {"mode": mode, "status": "single_pass", "draws": 1}
-                        self._send_json(resp.status, parsed, {"X-Verified-Thinking-Mode": mode})
+                        usage = parsed.get("usage") or {}
+                        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+                        cached_tokens = _extract_cached_tokens(usage)
+                        parsed["verified_thinking"] = {
+                            "mode": mode,
+                            "status": "single_pass",
+                            "draws": 1,
+                            "prompt_tokens": prompt_tokens,
+                            "cached_tokens": cached_tokens,
+                            "cache_hit_rate": _cache_hit_rate(cached_tokens, prompt_tokens),
+                        }
+                        single_headers = {"X-Verified-Thinking-Mode": mode}
+                        if cached_tokens is not None:
+                            single_headers["X-Verified-Thinking-Cached-Tokens"] = str(cached_tokens)
+                        self._send_json(resp.status, parsed, single_headers)
                         return
                 except Exception:  # noqa: BLE001
                     pass
