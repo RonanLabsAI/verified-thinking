@@ -9,6 +9,7 @@ import unittest
 import urllib.error
 import urllib.request
 
+from verified_thinking.bench import format_benchmark_report, run_cache_benchmark
 from verified_thinking.comparators import extract_answer
 from verified_thinking.config import ProxyConfig, build_config, parse_model_and_mode
 from verified_thinking.proxy import VerifiedThinkingServer
@@ -143,7 +144,20 @@ def _make_mock_upstream(state: _MockUpstreamState) -> ThreadingHTTPServer:
     return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 
 
-def _reply(content: str, finish: str = "stop", comp_tokens: int = 100) -> dict:
+def _reply(
+    content: str,
+    finish: str = "stop",
+    comp_tokens: int = 100,
+    prompt_tokens: int = 20,
+    cached_tokens: int | None = None,
+) -> dict:
+    usage: dict = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": comp_tokens,
+        "total_tokens": prompt_tokens + comp_tokens,
+    }
+    if cached_tokens is not None:
+        usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
     return {
         "id": "chatcmpl-test",
         "object": "chat.completion",
@@ -156,11 +170,7 @@ def _reply(content: str, finish: str = "stop", comp_tokens: int = 100) -> dict:
                 "finish_reason": finish,
             }
         ],
-        "usage": {
-            "prompt_tokens": 20,
-            "completion_tokens": comp_tokens,
-            "total_tokens": 20 + comp_tokens,
-        },
+        "usage": usage,
     }
 
 
@@ -312,6 +322,67 @@ class ProxyEndToEndTests(unittest.TestCase):
             self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
             self.assertIn('"agreed_2of2"', raw)
             self.assertIn("data: [DONE]", raw)
+
+    def test_cached_tokens_telemetry_and_prefix_identity(self) -> None:
+        self.state.responses = [
+            _reply(r"\boxed{42}", prompt_tokens=4000, cached_tokens=3900, comp_tokens=80),
+            _reply(r"\boxed{42}", prompt_tokens=4000, cached_tokens=3900, comp_tokens=90),
+        ]
+        st, hdrs, body = self._post(
+            {
+                "model": "Qwen4-35B-A3B:verified",
+                "seed": 10,
+                "messages": [
+                    {"role": "system", "content": "Shared prefix"},
+                    {"role": "user", "content": "Question"},
+                ],
+            }
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(hdrs.get("X-Verified-Thinking-Cached-Tokens"), "7800")
+        vt = body["verified_thinking"]
+        self.assertEqual(vt["total_prompt_tokens"], 8000)
+        self.assertEqual(vt["total_cached_tokens"], 7800)
+        self.assertEqual(vt["cache_hit_rate"], 0.975)
+        self.assertEqual([d["cached_tokens"] for d in vt["draw_summaries"]], [3900, 3900])
+        self.assertEqual(self.state.requests[0]["messages"], self.state.requests[1]["messages"])
+
+    def test_single_pass_cached_tokens_telemetry(self) -> None:
+        self.state.responses = [
+            _reply(r"\boxed{7}", prompt_tokens=1000, cached_tokens=950, comp_tokens=20)
+        ]
+        st, hdrs, body = self._post(
+            {"model": "Qwen4-35B-A3B:deep", "messages": [{"role": "user", "content": "q"}]}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(hdrs.get("X-Verified-Thinking-Cached-Tokens"), "950")
+        vt = body["verified_thinking"]
+        self.assertEqual(vt["prompt_tokens"], 1000)
+        self.assertEqual(vt["cached_tokens"], 950)
+        self.assertEqual(vt["cache_hit_rate"], 0.95)
+
+    def test_bench_cache_end_to_end(self) -> None:
+        # 6 upstream calls for 1 round: cold_deep (1), warm_deep (1), cold_verified (2), warm_verified (2)
+        self.state.responses = [
+            _reply(r"\boxed{1}", prompt_tokens=500, cached_tokens=0, comp_tokens=20),
+            _reply(r"\boxed{1}", prompt_tokens=500, cached_tokens=450, comp_tokens=20),
+            _reply(r"\boxed{1}", prompt_tokens=500, cached_tokens=0, comp_tokens=20),
+            _reply(r"\boxed{1}", prompt_tokens=500, cached_tokens=0, comp_tokens=20),
+            _reply(r"\boxed{1}", prompt_tokens=500, cached_tokens=450, comp_tokens=20),
+            _reply(r"\boxed{1}", prompt_tokens=500, cached_tokens=450, comp_tokens=20),
+        ]
+        result = run_cache_benchmark(
+            base_url=f"{self.base}/v1",
+            model="Qwen4-35B-A3B",
+            prefix_records=12,
+            rounds=1,
+        )
+        self.assertEqual(len(result["rows"]), 4)
+        self.assertEqual(result["summary"]["cold_verified"]["cache_hit_rate"], 0.0)
+        self.assertEqual(result["summary"]["warm_verified"]["cache_hit_rate"], 0.9)
+        report = format_benchmark_report(result)
+        self.assertIn("warm_verified", report)
+        self.assertIn("90.0%", report)
 
 
 if __name__ == "__main__":
