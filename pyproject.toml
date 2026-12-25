@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "verified-thinking"
+version = "0.1.0"
+description = "OpenAI-compatible thinking-mode proxy (fast / deep / verified 2+1 tie-breaker) for TensorFold, vLLM, SGLang, Ollama, and LiteLLM"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+  {name = "Stephen J. Ronan, MD"}
+]
+dependencies = []
+
+[project.scripts]
+verified-thinking = "verified_thinking.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

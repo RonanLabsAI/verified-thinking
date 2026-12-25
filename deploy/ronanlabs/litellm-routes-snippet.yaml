@@ -1,0 +1,49 @@
+# Optional snippet for /data/services/litellm/cfg/config.yaml
+# Exposes :fast / :deep / :verified aliases directly through LiteLLM (:4000)
+# by forwarding to the local verified-thinking service on host.docker.internal:4040.
+# (Or clients can dial http://127.0.0.1:4040/v1 directly using the same LiteLLM key.)
+#
+# NOTE: Do NOT apply without founder sign-off and `docker restart litellm` verification.
+
+model_list:
+  - model_name: qwen4-35b:fast
+    litellm_params:
+      model: openai/qwen4-35b-a3b:fast
+      api_base: http://host.docker.internal:4040/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
+
+  - model_name: qwen4-35b:deep
+    litellm_params:
+      model: openai/qwen4-35b-a3b:deep
+      api_base: http://host.docker.internal:4040/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
+
+  - model_name: qwen4-35b:verified
+    litellm_params:
+      model: openai/qwen4-35b-a3b:verified
+      api_base: http://host.docker.internal:4040/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
+
+  - model_name: glm-5.4:fast
+    litellm_params:
+      model: openai/glm-full-station:fast
+      api_base: http://host.docker.internal:4040/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
+
+  - model_name: glm-5.4:deep
+    litellm_params:
+      model: openai/glm-full-station:deep
+      api_base: http://host.docker.internal:4040/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
+
+  - model_name: glm-5.4:verified
+    litellm_params:
+      model: openai/glm-full-station:verified
+      api_base: http://host.docker.internal:4040/v1
+      api_key: os.environ/LITELLM_MASTER_KEY
+
+  - model_name: analyst-local:verified
+    litellm_params:
+      model: openai/analyst-local:verified
+      api_base: http://host.docker.internal:4040/v1
+      api_key: os.environ/LITELLM_MASTER_KEY

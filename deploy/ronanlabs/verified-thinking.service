@@ -1,0 +1,27 @@
+# User systemd unit template for Threadripper.
+# Routes all upstream traffic through LiteLLM (127.0.0.1:4000/v1) — never dials Sparks/Stations directly.
+# Install (after founder review):
+#   cp deploy/ronanlabs/verified-thinking.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now verified-thinking.service
+
+[Unit]
+Description=Verified Thinking OpenAI proxy (fast / deep / verified over LiteLLM)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/stephen/projects/RonanLabs/verified-thinking
+Environment=PYTHONPATH=/home/stephen/projects/RonanLabs/verified-thinking/src
+ExecStart=/usr/bin/python3 -B -m verified_thinking serve \
+  --upstream http://127.0.0.1:4000/v1 \
+  --api-key-file /home/stephen/.config/litellm/key \
+  --config /home/stephen/projects/RonanLabs/verified-thinking/deploy/ronanlabs/profiles.json \
+  --host 127.0.0.1 \
+  --port 4040
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target
